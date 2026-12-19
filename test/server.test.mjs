@@ -29,10 +29,10 @@ test("rejects what it should", async () => {
 });
 test("records, keeps waits out, and exports each format", async () => {
   const start = await call("demo_start", { url, hide: [".secret"] });
-  assert.equal(start.title, "First"); assert.equal(start.picture, "image/jpeg"); assert.ok(!JSON.stringify(start).includes("hunter22"), "passwords never reach the assistant");
+  assert.equal(start.error, undefined); assert.equal(start.title, "First"); assert.equal(start.picture, "image/jpeg"); assert.ok(!JSON.stringify(start).includes("hunter22"), "passwords never reach the assistant");
   assert.match((await call("demo_do", { steps: [{ do: "click", target: "Nothing here" }] })).error, /Nothing visible/);
   const done = await call("demo_do", { steps: [{ do: "type", target: "Name", text: "Ada", say: "Type a name" }, { do: "click", target: "Save" }, { do: "click", target: "Next page" }] });
-  assert.equal(done.title, "Second", "links to a new tab stay in the take");
+  assert.equal(done.title, "Second", done.error ?? "links to a new tab stay in the take");
   assert.ok(done.recorded > 3 && done.recorded < 11, `${done.recorded}s: the search that failed and the slow page are not in it`);
   assert.match((await call("demo_export", { file: path.join(home, "a.txt") })).error, /\.mp4/);
   for (const [format, width, height, fps] of [["landscape", 1920, 1080, 60], ["vertical", 1080, 1920, 30], ["square", 1080, 1080, 30]]) {
