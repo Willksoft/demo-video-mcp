@@ -41,7 +41,7 @@ export class Take {
   private constructor(private browser: Opened, readonly page: Page, private recorder: Page | null, private view: Size, private options: StartOptions) { this.at = { x: view.width * 0.62, y: view.height * 0.72 }; }
 
   static async start(o: StartOptions, session?: Session): Promise<Take> {
-    const phone = o.device === "phone", view = { width: o.width ?? (phone ? 390 : 1280), height: o.height ?? (phone ? 844 : 720) }, scale = phone ? 3 : 2, url = webAddress(o.url);
+    const phone = o.device === "phone", view = { width: o.width ?? (phone ? 390 : 1280), height: o.height ?? (phone ? 844 : 720) }, scale = 2, url = webAddress(o.url);
     if (o.profile && !/^[\w-]{1,40}$/.test(o.profile)) throw new Error("A profile name can only have letters, numbers and dashes.");
     const folder = o.profile && path.join(HOME, "profiles", o.profile);
     if (o.visible) { // a window for the person to sign in; the filming happens later, in a hidden one of the exact size
@@ -59,14 +59,21 @@ export class Take {
       const recorder = await helperPage(browser.context, "recorder.js");
       await recorder.waitForFunction(() => "start" in window);
       await recorder.evaluate(([w, h]) => { (document.querySelector("#go") as HTMLButtonElement).onclick = () => (window as any).start(w, h); }, [view.width * scale, view.height * scale]);
+      const until = async (what: "open" | "ready" | "sharp", timeout: number) => { const r = await recorder.waitForFunction((k) => { const s = (window as any).rec; return s.error || (s[k] && "ok"); }, what, { timeout, polling: 50 }).then((h) => h.jsonValue(), () => "it sent no picture"); if (r !== "ok") throw new Error("The browser didn't let the tab be recorded: " + r); };
+      // the order matters: changing tab or page while the capture is starting breaks it
+      await recorder.bringToFront();
       await recorder.click("#go");
+      await until("open", 15_000);
       await page.bringToFront();
-      // the capture has to be running before the page loads: changing pages while it starts breaks it
-      const state = await recorder.waitForFunction(() => { const s = (window as any).rec; return s.error ? { error: s.error } : s.ready && { ok: true }; }, undefined, { timeout: 15_000 }).then((h) => h.jsonValue() as Promise<{ error?: string }>);
-      if (state.error) throw new Error(`The browser didn't let the tab be recorded: ${state.error}.`);
       const take = new Take(browser, page, recorder, view, o);
       await page.goto(url, { waitUntil: "load", timeout: 45_000 });
       await take.settle();
+      // a still page sends no pictures, so something invisible moves until a sharp one arrives
+      const stir = await page.evaluateHandle(() => { const i = document.createElement("i"); i.style.cssText = "position:fixed;left:0;top:0;width:2px;height:2px;z-index:2147483647;pointer-events:none;background:#888"; document.documentElement.append(i); i.animate([{ opacity: 0.01 }, { opacity: 0.03 }], { duration: 300, iterations: Infinity }); return i; });
+      await until("ready", 15_000);
+      await until("sharp", 2500).catch(() => {});
+      await stir.evaluate((i) => i.remove());
+      await pause(120);
       return take;
     } catch (e) { await browser.close().catch(() => {}); throw e; }
   }
