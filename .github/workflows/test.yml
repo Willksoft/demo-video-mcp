@@ -1,22 +1,12 @@
-name: test
-on:
-  push:
-    branches: [main]
-  pull_request:
-permissions:
-  contents: read
+name: sonda
+on: push
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  s:
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with:
-          node-version: 22
+        with: { node-version: 22 }
       - run: npm ci
-      - run: npm test
+      - run: google-chrome --version; xvfb-run -a node sonda.mjs

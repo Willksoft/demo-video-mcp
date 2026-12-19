@@ -20,8 +20,8 @@ async function tryEach<T>(open: (o: { channel?: string; executablePath?: string 
 }
 export function openBrowser(options: BrowserContextOptions, visible = false, profile?: string): Promise<Opened> {
   return tryEach(async (o) => {
-    if (profile) { const context = await chromium.launchPersistentContext(profile, { ...o, headless: !visible, args: ARGS, ...options }); return { context, close: () => context.close() }; }
-    const browser: Browser = await chromium.launch({ ...o, headless: !visible, args: ARGS });
+    if (profile) { const context = await chromium.launchPersistentContext(profile, { ...o, headless: !visible, args: [...ARGS, ...(process.env.EXTRA ?? "").split(" ").filter(Boolean)], ...options }); return { context, close: () => context.close() }; }
+    const browser: Browser = await chromium.launch({ ...o, headless: !visible, args: [...ARGS, ...(process.env.EXTRA ?? "").split(" ").filter(Boolean)] });
     return { context: await browser.newContext(options), close: () => browser.close() };
   });
 }
