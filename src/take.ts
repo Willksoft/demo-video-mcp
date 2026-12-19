@@ -2,7 +2,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { Locator, Page } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 // @ts-ignore plain JavaScript shared with the browser
 import { along } from "../pages/camera.js";
 import { MARK, helperPage, openBrowser, pull, type Opened } from "./browser.js";
@@ -24,6 +24,7 @@ export interface Event extends Partial<Box> { type: "focus" | "wide" | "click" |
 export interface TakeData { id: string; url: string; view: Size; touch: boolean; size: [number, number]; duration: number; moves: { t0: number; t1: number; x0: number; y0: number; x1: number; y1: number; kind: string }[]; events: Event[]; captions: { t: number; end: number; text: string }[] }
 export interface StartOptions { url: string; device: "desktop" | "phone"; width?: number; height?: number; dark: boolean; hide: string[]; profile?: string; visible: boolean }
 
+type Session = Awaited<ReturnType<BrowserContext["storageState"]>>;
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function webAddress(url: string): string {
   let u: URL;
@@ -37,13 +38,19 @@ export class Take {
   private moves: TakeData["moves"] = []; private events: Event[] = []; private captions: TakeData["captions"] = [];
   private since = 0; private base = 0; private on = false;
   private at: { x: number; y: number };
-  private constructor(private browser: Opened, readonly page: Page, private recorder: Page, private view: Size, private options: StartOptions) { this.at = { x: view.width * 0.62, y: view.height * 0.72 }; }
+  private constructor(private browser: Opened, readonly page: Page, private recorder: Page | null, private view: Size, private options: StartOptions) { this.at = { x: view.width * 0.62, y: view.height * 0.72 }; }
 
-  static async start(o: StartOptions): Promise<Take> {
+  static async start(o: StartOptions, session?: Session): Promise<Take> {
     const phone = o.device === "phone", view = { width: o.width ?? (phone ? 390 : 1280), height: o.height ?? (phone ? 844 : 720) }, scale = phone ? 3 : 2, url = webAddress(o.url);
     if (o.profile && !/^[\w-]{1,40}$/.test(o.profile)) throw new Error("A profile name can only have letters, numbers and dashes.");
-    const browser = await openBrowser({ viewport: view, deviceScaleFactor: scale, isMobile: phone, hasTouch: phone, colorScheme: o.dark ? "dark" : "light", ...(phone && { userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36" }) }, o.visible, o.profile && path.join(HOME, "profiles", o.profile));
+    const folder = o.profile && path.join(HOME, "profiles", o.profile);
+    if (o.visible) { // a window for the person to sign in; the filming happens later, in a hidden one of the exact size
+      const browser = await openBrowser({ viewport: null, colorScheme: o.dark ? "dark" : "light" }, true, folder);
+      try { const page = browser.context.pages()[0] ?? (await browser.context.newPage()); await page.goto(url, { waitUntil: "load", timeout: 45_000 }); return new Take(browser, page, null, view, o); } catch (e) { await browser.close().catch(() => {}); throw e; }
+    }
+    const browser = await openBrowser({ viewport: view, deviceScaleFactor: scale, isMobile: phone, hasTouch: phone, colorScheme: o.dark ? "dark" : "light", ...(phone && { userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36" }), ...(!folder && session && { storageState: session }) }, false, folder);
     try {
+      if (folder && session) await browser.context.addCookies(session.cookies);
       const page = browser.context.pages()[0] ?? (await browser.context.newPage());
       // the take is one tab: links that would open another stay in it
       await page.addInitScript(() => { addEventListener("click", (e) => { const a = (e.target as Element)?.closest?.("a[target]"); if (a) a.setAttribute("target", "_self"); }, true); window.open = (u) => { if (u) location.href = String(u); return null; }; });
@@ -54,18 +61,27 @@ export class Take {
       await recorder.evaluate(([w, h]) => { (document.querySelector("#go") as HTMLButtonElement).onclick = () => (window as any).start(w, h); }, [view.width * scale, view.height * scale]);
       await recorder.click("#go");
       await page.bringToFront();
+      // the capture has to be running before the page loads: changing pages while it starts breaks it
+      const state = await recorder.waitForFunction(() => { const s = (window as any).rec; return s.error ? { error: s.error } : s.ready && { ok: true }; }, undefined, { timeout: 15_000 }).then((h) => h.jsonValue() as Promise<{ error?: string }>);
+      if (state.error) throw new Error(`The browser didn't let the tab be recorded: ${state.error}.`);
       const take = new Take(browser, page, recorder, view, o);
       await page.goto(url, { waitUntil: "load", timeout: 45_000 });
       await take.settle();
-      const state = await recorder.waitForFunction(() => { const s = (window as any).rec; return s.error ? { error: s.error } : s.ready && { ok: true }; }, undefined, { timeout: 15_000 }).then((h) => h.jsonValue() as Promise<{ error?: string }>);
-      if (state.error) throw new Error("The browser didn't let the tab be recorded: " + state.error);
       return take;
     } catch (e) { await browser.close().catch(() => {}); throw e; }
   }
 
+  /** Moves from the window where the person signed in to the one that is filmed, keeping the session. */
+  async filming(): Promise<Take> {
+    if (this.recorder) return this;
+    const session = await this.browser.context.storageState(), url = this.page.url();
+    await this.close();
+    return Take.start({ ...this.options, url, visible: false }, session);
+  }
+
   private now = () => (this.on ? this.base + (Date.now() - this.since) / 1000 : this.base);
-  private async roll() { if (!this.on) { ({ since: this.since, base: this.base } = await this.recorder.evaluate(() => (window as any).resume())); this.on = true; } }
-  private async cut() { if (this.on) { this.base = await this.recorder.evaluate(() => (window as any).pause()); this.on = false; } }
+  private async roll() { if (!this.on) { ({ since: this.since, base: this.base } = await this.recorder!.evaluate(() => (window as any).resume())); this.on = true; } }
+  private async cut() { if (this.on) { this.base = await this.recorder!.evaluate(() => (window as any).pause()); this.on = false; } }
   private async settle() { await this.page.waitForLoadState("networkidle", { timeout: 2500 }).catch(() => {}); await this.page.evaluate(() => document.fonts?.ready.then(() => {})).catch(() => {}); await pause(250); }
 
   /** Finds what the agent named: a CSS selector, or the words a person would read on it. */
@@ -209,11 +225,11 @@ export class Take {
     try {
       if (!this.events.length && !this.moves.length && this.base === 0) { await this.roll(); await pause(1500); }
       await this.cut();
-      const r = await this.recorder.evaluate(() => (window as any).finish());
+      const r = await this.recorder!.evaluate(() => (window as any).finish());
       if (r.error) throw new Error(r.error);
       const dir = path.join(HOME, "takes", this.id), data: TakeData = { id: this.id, url: this.options.url, view: this.view, touch: this.options.device === "phone", size: r.size, duration: r.duration, moves: this.moves, events: this.events, captions: this.captions };
       await mkdir(dir, { recursive: true });
-      await writeFile(path.join(dir, "take.mp4"), await pull(this.recorder, r.bytes));
+      await writeFile(path.join(dir, "take.mp4"), await pull(this.recorder!, r.bytes));
       await writeFile(path.join(dir, "take.json"), JSON.stringify(data));
       return { dir, data };
     } finally { await this.close(); }

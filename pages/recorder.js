@@ -5,6 +5,7 @@ import { Output, Mp4OutputFormat, BufferTarget, EncodedVideoPacketSource, Encode
 const st = { ready: false, error: "", on: false, since: 0, base: 0, off: Infinity, last: -1, frames: 0, held: null, size: null };
 let encoder, output, source, chain = Promise.resolve();
 window.rec = st;
+let wanted = 0, opened = 0;
 
 const takeTime = (epoch) => st.base + (epoch - st.since) / 1000;
 function encode(frame, t) {
@@ -27,24 +28,28 @@ async function setUp(frame, fast) {
 }
 window.start = async (width, height) => {
   try {
+    wanted = width;
     const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60, max: 60 }, width: { max: width }, height: { max: height }, cursor: "never" }, audio: false, surfaceSwitching: "exclude" });
     const reader = new MediaStreamTrackProcessor({ track: stream.getVideoTracks()[0], maxBufferSize: 4 }).readable.getReader();
     (async () => {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        if (!encoder) await setUp(value, "prefer-hardware");
         // the capture clock has its own origin: the smallest delay seen is the real one
         st.off = Math.min(st.off, Date.now() - value.timestamp / 1000);
         st.held?.close();
         st.held = value;
         if (st.on) encode(value, takeTime(Math.max(st.since, value.timestamp / 1000 + st.off)));
-        st.ready = true;
+        // the first frames can come at half size; give the sharp ones a moment to arrive
+        opened ||= Date.now();
+        if (value.displayWidth >= wanted || Date.now() - opened > 1200) st.ready = true;
       }
     })().catch((e) => (st.error = e.message));
   } catch (e) { st.error = `${e.name}: ${e.message}`; }
 };
-window.resume = () => { if (!st.on) { st.since = Date.now(); st.on = true; if (st.held) encode(st.held, st.base); } return { since: st.since, base: st.base }; };
+window.resume = async () => {
+  if (!encoder) await setUp(st.held, "prefer-hardware");
+  if (!st.on) { st.since = Date.now(); st.on = true; if (st.held) encode(st.held, st.base); } return { since: st.since, base: st.base }; };
 window.pause = () => { if (st.on) { st.base = takeTime(Date.now()); st.on = false; } return st.base; };
 window.finish = async () => {
   window.pause();

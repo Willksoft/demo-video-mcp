@@ -25,7 +25,7 @@ server.registerTool("demo_start", {
     dark: z.boolean().default(false).describe("Ask the site for its dark theme."),
     hide: z.array(z.string()).max(30).default([]).describe("CSS selectors to blur for the whole video, such as emails or balances."),
     profile: z.string().optional().describe("Name of a saved browser profile, so a sign-in lasts between recordings."),
-    visible: z.boolean().default(false).describe("Show the browser window, so the person can sign in by hand before filming."),
+    visible: z.boolean().default(false).describe("Open a normal window first so the person can sign in by hand. Wait until they say they are done; the first demo_do closes it and films with that session."),
   },
   annotations: { readOnlyHint: false, openWorldHint: true },
 }, async (o) => { await take?.close(); take = null; take = await Take.start(o).catch(failed); return look(take); });
@@ -51,7 +51,7 @@ server.registerTool("demo_do", {
   description: "Do these steps while filming, with a natural pointer. The camera moves in on each click or field by itself. These are real actions on a real page: don't submit, buy, send or delete anything the person didn't ask for, and never type real passwords. Returns a picture of how the page ended up.",
   inputSchema: { steps: z.array(step).min(1).max(25), film: z.boolean().default(true).describe("false does the steps quickly off camera: closing a cookie notice, scrolling to the starting point.") },
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-}, async ({ steps, film }) => { const t = live(); await (film ? t.act(steps) : t.prepare(steps)).catch(failed); return look(t); });
+}, async ({ steps, film }) => { const t = (take = await live().filming().catch(failed)); await (film ? t.act(steps) : t.prepare(steps)).catch(failed); return look(t); });
 
 server.registerTool("demo_export", {
   title: "Export the video",
@@ -68,7 +68,7 @@ server.registerTool("demo_export", {
   },
   annotations: { readOnlyHint: false, destructiveHint: false },
 }, async ({ file, take: id, ...o }, extra) => {
-  if (take && !id) { const t = take; take = null; id = (await t.finish()).data.id; }
+  if (take && !id) { const t = await take.filming().catch(failed); take = null; id = (await t.finish()).data.id; }
   const token = extra._meta?.progressToken;
   return reply(await exportTake(id ?? (await lastTake()), file, o, (progress, total) => { if (token !== undefined) extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress, total } }).catch(() => {}); }));
 });
